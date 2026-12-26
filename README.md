@@ -267,6 +267,13 @@ diagnostics. Masked field families include `password`, `secret`, `token`,
 server's own login credentials and the bearer token never appear in tool
 results, error envelopes or logs — in typed and meta mode alike.
 
+Error previews parse and redact the COMPLETE upstream body before truncating
+(2000 characters; 1000 on the authentication path), so oversized JSON cannot
+leak secret values through an unparseable prefix. Bodies that are not valid
+JSON fail closed: the preview becomes a credential-free placeholder carrying
+the body length instead of raw free text. The configured password and any
+cached token are also masked when they occur embedded inside message strings.
+
 ## Agent guidance and API reference
 
 The image and source include [domain-specific skills](skills/README.md) and the [API reference](docs/API-REFERENCE.md).
@@ -331,7 +338,8 @@ hits a fake NPM API (`tests/conftest.py::FakeNPM`) via `httpx.MockTransport`
 in-process or a stdlib HTTP server for the subprocess transport tests.
 Coverage: auth caching/refresh/concurrency, upstream errors and timeouts,
 payload construction, partial updates and empty-update rejection, input
-validation, recursive secret redaction (typed and meta modes), token expiry
+validation, recursive secret redaction (typed and meta modes), preview leak
+audit (oversized/malformed/error-path sentinels), token expiry
 via fake-clock tests, HTTP body limits and Host/Origin validation, read-only
 and allow/deny policies in both modes, `npm_discover`/`npm_call` (malformed
 args, denied/unknown tools, removed `npm_get` contract, 52/52 parity),

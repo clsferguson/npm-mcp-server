@@ -24,6 +24,19 @@ def api_url(cfg: dict[str, str], path: str) -> str:
     return f"{cfg['base_url']}/api{path}"
 
 
+def _secret_values(state, cfg: dict[str, str]) -> frozenset[str]:
+    """Audit t_16caea03: known secret VALUES for free-text masking.
+
+    Redaction masks secret-bearing FIELDS by key; these additionally mask the
+    configured password and any cached token when they occur embedded inside
+    message strings of upstream payloads and error previews.
+    """
+    values = {cfg.get("password", "")}
+    if state.token:
+        values.add(str(state.token))
+    return frozenset(v for v in values if v)
+
+
 def get_client(state) -> httpx.Client:
     with state.client_lock:
         if state.client is None:
@@ -64,6 +77,7 @@ def authenticate(state, force: bool = False) -> dict[str, Any]:
     cfg = config.config(state)
     if config.missing_config(cfg):
         return config.needs_configuration(cfg)
+    secrets = _secret_values(state, cfg)
 
     with state.auth_lock:
         now = state.clock.time()
@@ -91,7 +105,11 @@ def authenticate(state, force: bool = False) -> dict[str, Any]:
                 raw_payload = response.json()
             except ValueError:
                 raw_payload = None
-            data = redaction.redact(raw_payload) if raw_payload is not None else redaction.safe_response_payload(response)
+            data = (
+                redaction.redact(raw_payload, secrets)
+                if raw_payload is not None
+                else redaction.safe_response_payload(response, secrets)
+            )
             if not isinstance(data, dict):
                 state.token = None
                 state.token_expires_at = 0.0
@@ -133,7 +151,7 @@ def authenticate(state, force: bool = False) -> dict[str, Any]:
         except httpx.HTTPStatusError as exc:
             state.token = None
             state.token_expires_at = 0.0
-            body = redaction.redact_preview(exc.response.text, 1000)
+            body = redaction.redact_preview(exc.response.text, 1000, secrets)
             message = "Nginx Proxy Manager rejected the configured credentials."
             if exc.response.status_code not in (401, 403):
                 message = "Nginx Proxy Manager authentication request failed."
@@ -164,6 +182,7 @@ def request(
     request_timeout: float | None = None,
 ) -> dict[str, Any]:
     cfg = config.config(state)
+    secrets = _secret_values(state, cfg)
     attempts = 2 if retry_auth else 1
     clean_path = validation.validate_api_path(path)
 
@@ -186,7 +205,7 @@ def request(
                 continue
 
             response.raise_for_status()
-            data = redaction.safe_response_payload(response)
+            data = redaction.safe_response_payload(response, secrets)
             return {
                 "ok": True,
                 "needs_configuration": False,
@@ -195,7 +214,7 @@ def request(
                 "data": data,
             }
     except httpx.HTTPStatusError as exc:
-        body = redaction.redact_preview(exc.response.text, 2000)
+        body = redaction.redact_preview(exc.response.text, 2000, secrets)
         return registry.tool_error(
             "Nginx Proxy Manager API request failed.",
             status_code=exc.response.status_code,
