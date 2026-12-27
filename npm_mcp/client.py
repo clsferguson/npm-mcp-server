@@ -28,8 +28,10 @@ def _secret_values(state, cfg: dict[str, str]) -> frozenset[str]:
     """Audit t_16caea03: known secret VALUES for free-text masking.
 
     Redaction masks secret-bearing FIELDS by key; these additionally mask the
-    configured password and any cached token when they occur embedded inside
-    message strings of upstream payloads and error previews.
+    configured password and the current bearer token (cached or just issued
+    inside ``authenticate()`` — ``request()`` refreshes this snapshot after
+    every successful auth) when they occur embedded inside message strings of
+    upstream payloads and error previews.
     """
     values = {cfg.get("password", "")}
     if state.token:
@@ -192,6 +194,12 @@ def request(
             auth = authenticate(state, force=attempt > 0)
             if not auth.get("ok"):
                 return auth
+            # Audit t_ad817b8b (Quinn F1): the bearer token issued inside
+            # authenticate() only lands in state.token AFTER the call, so the
+            # entry-time snapshot above would miss it. Refresh the secret-value
+            # set now so free-text masking covers the current token on the very
+            # request that issued it (first request and forced re-auth alike).
+            secrets = _secret_values(state, cfg)
 
             kwargs: dict[str, Any] = {"headers": {"Authorization": f"Bearer {auth['token']}"}}
             if params is not None:

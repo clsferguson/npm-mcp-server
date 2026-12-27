@@ -185,3 +185,63 @@ def test_small_json_preview_contract_unchanged(client, fake_npm):
 def test_empty_preview_returns_empty():
     server = load_server()
     assert server._redact_preview("") == ""
+
+
+# --- Audit t_ad817b8b (Quinn F1): issued-token echo in free text ------------
+# request() snapshotted secret values BEFORE the auth loop, so the token issued
+# inside authenticate() was never masked when upstream echoed it inside a
+# non-secret message string. These probes pin the corrected contract (ports of
+# Quinn's q4/q10/q12/q4b shapes; FakeNPM tokens are synthetic fake-jwt-<n>).
+
+def _echo_bearer_override(server, method, path, query, body, bearer):
+    token = (bearer or "").split()[-1]
+    return 200, {"msg": f"session {token} ok"}
+
+
+def test_issued_token_echo_first_request_masked(client, fake_npm):
+    """Just-issued bearer token echoed in msg on the FIRST request is masked."""
+    fake_npm.overrides[("GET", "/api/nginx/proxy-hosts")] = _echo_bearer_override
+    result = client.npm_list_proxy_hosts()
+    assert result["ok"] is True
+    dumped = json.dumps(result)
+    assert "fake-jwt-1" not in dumped, "just-issued bearer token leaked in message"
+    assert "***" in dumped  # masked in place, diagnostics preserved
+
+
+def test_retry_path_reissued_token_echo_masked(client, fake_npm):
+    """401 -> forced re-auth -> the NEW token echoed in the retry is masked."""
+    def override(server, method, path, query, body, bearer):
+        token = (bearer or "").split()[-1]
+        if token == "fake-jwt-1":
+            return 401, {"error": "unauthenticated"}
+        return 200, {"msg": f"new session {token} ok"}
+
+    fake_npm.overrides[("GET", "/api/nginx/proxy-hosts")] = override
+    result = client.npm_list_proxy_hosts()
+    assert result["ok"] is True, "retry boundary regressed"
+    dumped = json.dumps(result)
+    assert "fake-jwt-2" not in dumped, "re-issued token leaked in message"
+    assert "***" in dumped
+
+
+def test_cached_token_echo_second_request_masked(client, fake_npm):
+    """Control: after the token is cached, the same echo stays masked."""
+    fake_npm.overrides[("GET", "/api/nginx/proxy-hosts")] = _echo_bearer_override
+    client.npm_list_proxy_hosts()  # establishes cached token fake-jwt-1
+    result = client.npm_list_proxy_hosts()
+    dumped = json.dumps(result)
+    assert "fake-jwt-1" not in dumped, "cached token leaked in message"
+    assert "***" in dumped
+
+
+def test_meta_mode_issued_token_echo_parity(fake_npm):
+    """Meta-mode npm_call parity for the issued-token echo edge."""
+    server = load_server(MCP_META_TOOLS="true")
+    server._CLIENT = httpx.Client(transport=fake_npm.transport())
+    fake_npm.overrides[("GET", "/api/nginx/proxy-hosts")] = _echo_bearer_override
+    tool = server.mcp._tool_manager._tools["npm_call"]
+    res = asyncio.run(tool.fn(tool="npm_list_proxy_hosts", args={}))
+    server._close_client()
+    dumped = json.dumps(res, default=str)
+    assert "fake-jwt-1" not in dumped, "meta envelope leaked the bearer token"
+    assert "***" in dumped

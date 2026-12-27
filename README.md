@@ -271,8 +271,9 @@ Error previews parse and redact the COMPLETE upstream body before truncating
 (2000 characters; 1000 on the authentication path), so oversized JSON cannot
 leak secret values through an unparseable prefix. Bodies that are not valid
 JSON fail closed: the preview becomes a credential-free placeholder carrying
-the body length instead of raw free text. The configured password and any
-cached token are also masked when they occur embedded inside message strings.
+the body length instead of raw free text. The configured password and the
+current bearer token (cached or just issued) are also masked when they occur
+embedded inside message strings.
 
 ## Agent guidance and API reference
 
